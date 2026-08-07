@@ -68,6 +68,21 @@ and is separate from the MIT-licensed Python package. See
 [`insightface-provenance.md`](insightface-provenance.md) before provisioning or
 using it.
 
+## Desktop launcher
+
+Install the dark RuinedFooocus Studio shortcut on the current Windows desktop:
+
+```powershell
+.\tools\install-ruinedfooocus-studio-shortcut.ps1
+```
+
+The shortcut opens the existing Studio when it is already running. Otherwise,
+it requests Windows elevation, starts RuinedFooocus offline on port 7865 using
+the project `.venv`, waits for the local UI, and then opens it in the default
+browser. Startup logs are written under
+`%LOCALAPPDATA%\RuinedFooocus\logs`. Use `-Force` only to replace an existing
+RuinedFooocus shortcut intentionally.
+
 ## Retired LeThAiVN character workflow
 
 The legacy `F:\dev\personal\flux_char_lora` training scripts target FLUX.1 and
