@@ -14,6 +14,14 @@ import random
 
 from modules.prompt_processing import process_metadata, process_prompt, parse_loras
 from modules.shift_attention import shift_attention
+from modules.character_identity import (
+    persist_or_defer_identity_candidate,
+    score_face_match,
+    select_best_identity_candidate,
+    should_defer_identity_candidates,
+)
+from modules.flux2_utils import effective_scheduler_name
+from modules.model_operation import model_operation_lock
 
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
@@ -35,6 +43,83 @@ def is_sha256_hash(input_string):
     if not all(c in '0123456789abcdefABCDEF' for c in input_string):
         return False
     return True
+
+def _character_metadata(gen_data, identity):
+    if not gen_data.get("character_mode", False):
+        return {}
+
+    data = {
+        "character_mode": True,
+        "character_trigger": gen_data.get("character_trigger", ""),
+        "character_lora": gen_data.get("character_lora_model", "None"),
+        "character_lora_weight": gen_data.get("character_lora_weight", 0.0),
+    }
+    if identity:
+        data.update(
+            {
+                "identity_score": identity.get("score"),
+                "identity_label": identity.get("label"),
+                "identity_message": identity.get("message"),
+                "identity_reference_faces": identity.get("reference_faces"),
+                "identity_candidate_faces": identity.get("candidate_faces"),
+            }
+        )
+    return data
+
+def _score_candidate(gen_data, image):
+    if not gen_data.get("character_mode", False):
+        return None
+    return score_face_match(gen_data.get("character_reference_image"), image)
+
+def _save_png_metadata(path, prompt):
+    metadata = PngInfo()
+    metadata.add_text("parameters", json.dumps(prompt))
+    try:
+        with Image.open(path) as im:
+            im.save(path, pnginfo=metadata)
+    except Exception:
+        pass
+
+
+def _persist_candidate_record(record, folder):
+    """Save one completed image immediately and return its path and metadata."""
+    image = record["image"]
+    prompt = record["prompt"]
+    local_temp_filename = generate_temp_filename(
+        folder=folder,
+        extension="png",
+    )
+    dir_path = Path(local_temp_filename).parent
+    dir_path.mkdir(parents=True, exist_ok=True)
+    png_metadata = PngInfo()
+    png_metadata.add_text("parameters", json.dumps(prompt))
+
+    if isinstance(image, str) or isinstance(
+        image, (pathlib.WindowsPath, pathlib.PosixPath)
+    ):
+        local_temp_filename = image
+        _save_png_metadata(local_temp_filename, prompt)
+    else:
+        if not isinstance(image, Image.Image):
+            image = Image.fromarray(image)
+        image.save(local_temp_filename, pnginfo=png_metadata)
+
+    try:
+        browser_metadata = {
+            "parameters": json.dumps(prompt),
+            "file_path": str(Path(local_temp_filename).relative_to(folder)),
+        }
+        if "browser" in shared.shared_cache:
+            shared.shared_cache["browser"].add_image(
+                local_temp_filename,
+                Path(local_temp_filename).relative_to(folder),
+                browser_metadata,
+                commit=True,
+            )
+    except Exception:
+        pass
+
+    return local_temp_filename, json.dumps(prompt)
 
 def _process(gen_data):
     res = []
@@ -224,6 +309,9 @@ def _process(gen_data):
         gen_data["main_view"] = None
 
     stop_batch = False
+    defer_identity_selection = should_defer_identity_candidates(gen_data)
+    candidate_records = []
+    folder = shared.path_manager.model_paths["temp_outputs_path"]
     for i in range(max(image_number, 1)):
         p_txt, n_txt = process_prompt(
             gen_data["style_selection"], gen_data["prompt"], gen_data["negative"], gen_data
@@ -259,14 +347,7 @@ def _process(gen_data):
                 print(f"ERROR: {iex}")
 
         for x in imgs:
-            folder=shared.path_manager.model_paths["temp_outputs_path"]
-            local_temp_filename = generate_temp_filename(
-                folder=folder,
-                extension="png",
-            )
-            dir_path = Path(local_temp_filename).parent
-            dir_path.mkdir(parents=True, exist_ok=True)
-            metadata = None
+            identity = _score_candidate(gen_data, x)
             prompt = {
                 "Prompt": p_txt,
                 "Negative": n_txt,
@@ -277,6 +358,10 @@ def _process(gen_data):
                 "seed": abs(seed),
                 "sampler_name": gen_data["sampler_name"],
                 "scheduler": gen_data["scheduler"],
+                "effective_scheduler": effective_scheduler_name(
+                    gen_data["base_model_name"],
+                    gen_data["scheduler"],
+                ),
                 "base_model_name": gen_data["base_model_name"],
                 "base_model_hash": get_checkpoint_hashes(gen_data["base_model_name"])['SHA256'],
                 "loras": [[f"{get_lora_hashes(lora['name'])['SHA256']}", f"{lora['weight']} - {lora['name']}"] for lora in used_loras],
@@ -285,66 +370,61 @@ def _process(gen_data):
                 "clip_skip": gen_data["clip_skip"],
                 "software": "RuinedFooocus",
             }
-            metadata = PngInfo()
-            # if True:
-            #     def handle_whitespace(string: str):
-            #         return (
-            #             string.strip()
-            #             .replace("\n", " ")
-            #             .replace("\r", " ")
-            #             .replace("\t", " ")
-            #         )
-
-            #     comment = f"{handle_whitespace(p_txt)}\nNegative prompt: {handle_whitespace(n_txt)}\nSteps: {round(steps, 1)}, Sampler: {gen_data['sampler_name']} {gen_data['scheduler']}, CFG Scale: {float(gen_data['cfg'])}, Seed: {seed}, Size: {width}x{height}, Model hash: {model_hash(Path(shared.path_manager.model_paths['modelfile_path']) / gen_data['base_model_name'])}, Model: {gen_data['base_model_name']}, Version: RuinedFooocus"
-            #     metadata.add_text("parameters", comment)
-            # else:
-            metadata.add_text("parameters", json.dumps(prompt))
-
+            prompt.update(_character_metadata(gen_data, identity))
+            candidate_record = {
+                "image": x,
+                "prompt": prompt,
+                "identity": identity or {},
+            }
+            persisted = persist_or_defer_identity_candidate(
+                candidate_record,
+                candidate_records,
+                defer_identity_selection,
+                lambda record: _persist_candidate_record(record, folder),
+            )
+            if persisted is not None:
+                local_temp_filename, metadata_string = persisted
+                res.append(local_temp_filename)
+                metadatastrings.append(metadata_string)
+                shared.state["last_image"] = local_temp_filename
             if "preview_count" not in shared.state:
                 shared.state["preview_count"] = 0
             shared.state["preview_count"] += 1
-            if isinstance(x, str) or isinstance(
-                x, (pathlib.WindowsPath, pathlib.PosixPath)
-            ):
-                local_temp_filename = x
-            else:
-                if not isinstance(x, Image.Image):
-                    x = Image.fromarray(x)
-                x.save(local_temp_filename, pnginfo=metadata)
-
-            try:
-                metadata = {
-                    "parameters": json.dumps(prompt),
-                    "file_path": str(Path(local_temp_filename).relative_to(folder))
-                }
-                if "browser" in shared.shared_cache:
-                    shared.shared_cache["browser"].add_image(
-                        local_temp_filename,
-                        Path(local_temp_filename).relative_to(folder),
-                        metadata,
-                        commit=True
-                    )
-            except:
-                pass
-
-            res.append(local_temp_filename)
-            metadatastrings.append(json.dumps(prompt))
-            shared.state["last_image"] = local_temp_filename
 
         if seed > -1:
             seed += 1
         if stop_batch:
             break
+
+    if defer_identity_selection:
+        identity_candidate_count = len(candidate_records)
+        candidate_records = select_best_identity_candidate(
+            candidate_records,
+            keep_best=True,
+        )
+
+        for rank, record in enumerate(candidate_records, start=1):
+            prompt = record["prompt"]
+            prompt["identity_rank"] = rank
+            prompt["identity_candidate_count"] = identity_candidate_count
+            local_temp_filename, metadata_string = _persist_candidate_record(
+                record,
+                folder,
+            )
+            res.append(local_temp_filename)
+            metadatastrings.append(metadata_string)
+            shared.state["last_image"] = local_temp_filename
     return res
 
 def worker():
     global buffer, outputs
 
-    pipeline = modules.pipelines.update(
-        {"base_model_name": settings.default_settings.get("base_model")}
-    )
-    if not pipeline == None:
-        pipeline.load_base_model(settings.default_settings.get("base_model"))
+    with model_operation_lock:
+        pipeline = modules.pipelines.update(
+            {"base_model_name": settings.default_settings.get("base_model")}
+        )
+        if not pipeline == None:
+            pipeline.load_base_model(settings.default_settings.get("base_model"))
 
     def job_start(gen_data):
         shared.state["preview_grid"] = None
@@ -398,6 +478,7 @@ def worker():
             and shared.state["preview_total"] > 1
             and ("show_preview" not in gen_data or gen_data["show_preview"] == True)
             and not gen_data["generate_forever"]
+            and not (gen_data.get("character_mode", False) and gen_data.get("character_keep_best", False))
         ):
             results = [
                 shared.path_manager.model_paths["temp_preview_path"]
@@ -440,7 +521,8 @@ def worker():
         time.sleep(0.01)
         if len(buffer) > 0:
             task = buffer.pop(0)
-            handler(task)
+            with model_operation_lock:
+                handler(task)
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()

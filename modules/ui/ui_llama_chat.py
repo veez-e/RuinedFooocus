@@ -165,7 +165,7 @@ def create_chat():
                         scale=7,
                     )
                     llama_reload = gr.Button(
-                        value="↻",
+                        value="Reload",
                         scale=1,
                     )
                 llama_system = gr.Textbox(

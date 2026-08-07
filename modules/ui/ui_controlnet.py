@@ -14,7 +14,7 @@ from PIL import Image
 t = translate
 
 def add_controlnet_tab(main_view, inpaint_view, prompt, image_number, run_event):
-    with gr.Tab(label=t("PowerUp")):
+    with gr.Tab(label=t("Advanced"), elem_id="rf-advanced-tab"):
         with gr.Row():
             cn_selection = gr.Dropdown(
                 label=t("Cheat Code"),
@@ -199,9 +199,14 @@ def add_controlnet_tab(main_view, inpaint_view, prompt, image_number, run_event)
             label=t("Input image"),
             type="pil",
             visible=True,
+            elem_id="rf-init-image",
         )
         add_ctrl("input_image", input_image)
-        inpaint_toggle = gr.Checkbox(label=t("Inpainting"), value=False)
+        inpaint_toggle = gr.Checkbox(
+            label=t("Inpainting"),
+            value=False,
+            elem_id="rf-inpaint-toggle",
+        )
 
         add_ctrl("inpaint_toggle", inpaint_toggle)
 
@@ -212,8 +217,16 @@ def add_controlnet_tab(main_view, inpaint_view, prompt, image_number, run_event)
         )
         def inpaint_checked(r, image):
             if r:
+                if image is None:
+                    return {
+                        main_view: gr.update(visible=True),
+                        inpaint_view: gr.update(visible='hidden'),
+                    }
                 base_height = 600
-                img = Image.open(image)
+                if isinstance(image, Image.Image):
+                    img = image
+                else:
+                    img = Image.open(image)
                 scale = (base_height / float(img.size[1]))
                 width = int((float(img.size[0]) * float(scale)))
                 img = img.resize((width, base_height), Image.Resampling.LANCZOS)

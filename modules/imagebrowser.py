@@ -60,6 +60,18 @@ def format_metadata(metadata: Dict) -> Dict:
             if "loras" in params and params["loras"]:
                 formatted["LoRAs"] = params["loras"]
 
+            if params.get("character_mode"):
+                formatted["Character"] = {
+                    "Trigger": params.get("character_trigger"),
+                    "LoRA": params.get("character_lora"),
+                    "LoRA Weight": params.get("character_lora_weight"),
+                    "Identity Score": params.get("identity_score"),
+                    "Identity Label": params.get("identity_label"),
+                    "Identity Rank": params.get("identity_rank"),
+                    "Candidates": params.get("identity_candidate_count"),
+                    "Message": params.get("identity_message"),
+                }
+
         return formatted
     except Exception as e:
         print(f"Error formatting metadata: {e}")
@@ -110,6 +122,12 @@ def format_metadata_string(metadata: Dict) -> str:
             output.append("\nLoRAs:")
             for lora in formatted["LoRAs"]:
                 output.append(f"  {lora}")
+
+        if "Character" in formatted:
+            output.append("\nCharacter:")
+            for key, value in formatted["Character"].items():
+                if value is not None:
+                    output.append(f"  {key}: {value}")
 
         return "\n".join(output)
     except Exception as e:

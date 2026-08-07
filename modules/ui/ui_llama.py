@@ -15,7 +15,7 @@ def add_llama_tab(prompt):
             scale=4,
         )
         llama_btn = gr.Button(
-            value="🦙",
+            value="Apply Assistant",
             scale=1,
             min_width=1,
         )

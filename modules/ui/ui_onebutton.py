@@ -558,7 +558,7 @@ def ui_onebutton(prompt, run_event):
 
         return prompt
 
-    with gr.Tab(label="One Button"):
+    with gr.Tab(label="Style", elem_id="rf-style-tab"):
         with gr.Row():
             instant_obp = gr.Button(value="Instant OBP", size="sm", min_width = 1)
             random_button = gr.Button(value="Random Prompt", size="sm", min_width = 1)

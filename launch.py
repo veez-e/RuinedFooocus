@@ -2,10 +2,15 @@ import os
 import sys
 import version
 import warnings
+import subprocess
 from pathlib import Path
 import ssl
 from tempfile import gettempdir
-from modules.shared_functions import broken_torch_platforms
+from modules.shared_functions import (
+    broken_torch_platforms,
+    prefer_blackwell_torch_platform,
+)
+from modules.dependency_integrity import verify_sha256_manifest
 
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 os.environ["DO_NOT_TRACK"] = "1"
@@ -68,6 +73,21 @@ git_repos = [
 ]
 
 
+def get_nvidia_smi_device_names():
+    """Return NVIDIA GPU names without making launch depend on nvidia-smi."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
 def prepare_environment(offline=False):
     print(f"Python {sys.version}")
     print(f"RuinedFooocus version: {version.version}")
@@ -106,6 +126,11 @@ def prepare_environment(offline=False):
             torch_platform = os.environ["TORCH_PLATFORM"]
         else:
             torch_platform = torchruntime.platform_detection.get_torch_platform(gpus)
+            torch_platform = prefer_blackwell_torch_platform(
+                torch_platform,
+                gpus,
+                get_nvidia_smi_device_names(),
+            )
         os_platform = platform.system()
 
         # Some platform checks
@@ -131,19 +156,30 @@ def prepare_environment(offline=False):
             print("This next step may take a while")
             run_pip(f'install -r "{modules_file}"', "required modules")
 
+        insightface_wheel = Path(script_path) / "pip" / "insightface-0.7.3-py3-none-any.whl"
+        if insightface_wheel.exists() and (REINSTALL_ALL or not is_installed("insightface==0.7.3")):
+            verify_sha256_manifest(
+                insightface_wheel,
+                insightface_wheel.with_suffix(".whl.sha256"),
+            )
+            run_pip(f'install "{insightface_wheel}"', "InsightFace")
+
         try:
             xlc_version = "xllamacpp==0.2.1"
             if REINSTALL_ALL or not is_installed(xlc_version):
                 platform_index = {
                     'cu124': 'https://xorbitsai.github.io/xllamacpp/whl/cu124',
                     'cu128': 'https://xorbitsai.github.io/xllamacpp/whl/cu128',
+                    # XLlamaCpp publishes its own CUDA runtime and does not yet
+                    # have a cu130 index. Its cu128 wheel remains compatible
+                    # with a CUDA 13 PyTorch environment and current drivers.
+                    'cu130': 'https://xorbitsai.github.io/xllamacpp/whl/cu128',
                     'rocm6.3': 'https://xorbitsai.github.io/xllamacpp/whl/rocm-6.3.4',
                     'rocm6.4': 'https://xorbitsai.github.io/xllamacpp/whl/rocm-6.4.1',
                     'cpu': 'https://pypi.org/simple'
                 }
-                if torch_platform not in platform_index:
-                    torch_platform = 'cpu'
-                run_pip(f'install {xlc_version} --index-url {platform_index[torch_platform]}', "XLlamacpp")
+                xlc_platform = torch_platform if torch_platform in platform_index else 'cpu'
+                run_pip(f'install {xlc_version} --index-url {platform_index[xlc_platform]}', "XLlamacpp")
         except:
             print("WARNING: Failed to install/update llm modules.")
 

@@ -71,6 +71,9 @@ import version
 import modules.async_worker as worker
 import modules.html
 import modules.hints
+from modules.flux2_utils import is_flux2_model_name
+from modules.character_identity import identity_model_status
+from modules.model_operation import model_operation_lock
 import modules.ui.ui_onebutton as ui_onebutton
 import modules.ui.ui_controlnet as ui_controlnet
 from modules.api import add_api
@@ -118,25 +121,16 @@ def launch_app(args):
 
     shared.gradio_root.queue(api_open=True)
 
-    # Create theme for main interface
-    if "theme" not in settings or settings["theme"] in ["", "None", None]:
-        theme = gr.themes.Default()
-    else:
-        try:
-            theme = gr.Theme.from_hub(settings["theme"])
-        except:
-            print(f"ERROR: Could not find theme {settings['theme']}. Check https://huggingface.co/spaces/gradio/theme-gallery for themes")
-            theme = gr.themes.Default()
-
-    # Override some settings
-    theme.spacing_lg = '8px'
-    theme.spacing_md = '6px'
-    theme.spacing_sm = '4px'
-    theme.spacing_xl = '8px'
-    theme.spacing_xs = '2px'
-    theme.spacing_xxl = '2px'
-    theme.spacing_xxs = '1px' 
-    theme.text_xxl = '8px' 
+    # Keep the studio ready offline.  The previous hub theme introduced a
+    # network dependency and also collapsed large text to 8px.
+    theme = gr.themes.Base(
+        primary_hue=gr.themes.colors.orange,
+        neutral_hue=gr.themes.colors.slate,
+        radius_size=gr.themes.sizes.radius_sm,
+        spacing_size=gr.themes.sizes.spacing_sm,
+        font=("Inter", "Segoe UI", "ui-sans-serif", "system-ui", "sans-serif"),
+        font_mono=("IBM Plex Mono", "Cascadia Code", "Consolas", "monospace"),
+    )
 
     # Create the image gallery from the new module
     app_image_browser = ui_image_gallery.create_image_gallery()
@@ -145,8 +139,8 @@ def launch_app(args):
 
     main_tabs = gr.TabbedInterface(
         [shared.gradio_root, app_image_browser, app_llama_chat, app_settings],
-        [t("Main"), t("Image browser"), t("Chat bots"), t("Settings")],
-        title="RuinedFooocus " + version.version,
+        [t("Create"), t("Browse"), t("Chat"), t("Settings")],
+        title=None,
         analytics_enabled=False,
     )
 
@@ -175,13 +169,14 @@ def launch_app(args):
 def update_clicked():
     return {
         run_button: gr.update(interactive=False, visible='hidden'),
+        enhance_button: gr.update(interactive=False),
         stop_button: gr.update(interactive=True, visible=True),
         progress_html: gr.update(
             visible=True,
             value=modules.html.make_progress_html(0, "Please wait ..."),
         ),
-        gallery: gr.update(visible='hidden'),
-        main_view: gr.update(visible=True, value="html/init_image.png"),
+        gallery: gr.update(visible=True),
+        main_view: gr.update(visible=True, value="html/studio_welcome.png"),
         inpaint_view: gr.update(
             visible='hidden',
             interactive=True,
@@ -194,6 +189,7 @@ def update_preview(product):
     percentage, title, image = product
     return {
         run_button: gr.update(interactive=False, visible='hidden'),
+        enhance_button: gr.update(interactive=False),
         stop_button: gr.update(interactive=True, visible=True),
         progress_html: gr.update(
             visible=True, value=modules.html.make_progress_html(percentage, title)
@@ -213,6 +209,7 @@ def update_results(product):
 
     return {
         run_button: gr.update(interactive=True, visible=True),
+        enhance_button: gr.update(interactive=True),
         stop_button: gr.update(interactive=False, visible='hidden'),
         progress_html: gr.update(visible='hidden'),
         main_view: gr.update(value=product[0]) if len(product) > 0 else gr.update(),
@@ -226,6 +223,132 @@ def update_results(product):
         ),
         metadata_json: gr.update(value=metadata),
     }
+
+def _gallery_lora_name(lora_data):
+    try:
+        caption = lora_data[1]
+    except Exception:
+        return ""
+    if not isinstance(caption, str) or " - " not in caption:
+        return ""
+    return caption.split(" - ", 1)[1]
+
+
+def _is_flux2_model_name(model_name):
+    """Return True for FLUX.2 checkpoints without confusing them with FLUX.1."""
+    return is_flux2_model_name(model_name)
+
+
+def _character_compatibility_text(model_name):
+    if _is_flux2_model_name(model_name):
+        compatibility = t(
+            "FLUX.2 identity mode uses reference scoring only; FLUX.1 character LoRAs are disabled."
+        )
+    else:
+        compatibility = t(
+            "Character LoRA and reference scoring are available for this model family."
+        )
+
+    ready, status = identity_model_status(
+        path_manager.model_paths,
+        verify_hashes=True,
+    )
+    marker = "Ready:" if ready else "Unavailable:"
+    return f"{compatibility}\n\n**{marker}** {status}"
+
+
+def _studio_hardware_label():
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            name = torch.cuda.get_device_name(0)
+            total_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+            return name, f"{total_gb:.0f} GB"
+    except Exception:
+        pass
+    return "Local GPU", "VRAM"
+
+
+def _studio_topbar_html():
+    device_name, total_vram = _studio_hardware_label()
+    return f"""
+    <header class="studio-topbar" aria-label="RuinedFooocus runtime status">
+      <div class="studio-brand"><strong>RuinedFooocus</strong><span>{version.version}</span></div>
+      <div class="studio-runtime"><span>Local</span><span>{device_name}</span></div>
+      <div class="studio-health"><span class="studio-ready">Ready</span><span>{total_vram} VRAM</span></div>
+    </header>
+    """
+
+
+def _studio_engine_html(model_name):
+    model_label = str(model_name or "No model selected")
+    if _is_flux2_model_name(model_label):
+        details = "NVFP4 Mixed · 50 steps · Guidance 4.0 · Euler · Flux2 schedule"
+    else:
+        details = "Local generation · model-aware sampling"
+    return f"""
+    <footer class="studio-engine" aria-label="Generation engine status">
+      <span><strong>Engine</strong> {model_label}</span>
+      <span>{details}</span>
+      <span>Smart offload enabled</span>
+    </footer>
+    """
+
+
+def _append_character_lora(gen_data):
+    model = gen_data.get("character_lora_model", "None")
+    if model in [None, "", "None"]:
+        return
+
+    loras = list(gen_data.get("loras") or [])
+    active_names = [_gallery_lora_name(lora_data) for lora_data in loras]
+    if model not in active_names:
+        weight = float(gen_data.get("character_lora_weight", 0.65))
+        loras.append(("", f"{weight} - {model}"))
+    gen_data["loras"] = loras
+
+
+def _apply_character_mode(gen_data):
+    if not gen_data.get("character_mode", False):
+        return gen_data
+
+    # Existing char_af1 LoRAs were trained for FLUX.1 and cannot be attached
+    # to FLUX.2.  Identity candidate scoring remains useful, so only the LoRA
+    # application and its otherwise meaningless trigger token are skipped.
+    if _is_flux2_model_name(gen_data.get("base_model_name")):
+        gen_data["character_lora_skipped"] = True
+    else:
+        trigger = str(gen_data.get("character_trigger", "")).strip()
+        prompt_text = str(gen_data.get("prompt", "") or "").strip()
+        if trigger and trigger.casefold() not in prompt_text.casefold():
+            gen_data["prompt"] = f"{trigger}, {prompt_text}".strip(", ")
+        _append_character_lora(gen_data)
+
+    if not gen_data.get("generate_forever", False):
+        try:
+            candidate_count = max(1, int(gen_data.get("character_candidate_count", 1)))
+            gen_data["image_number"] = max(int(gen_data["image_number"]), candidate_count)
+        except Exception:
+            pass
+
+    return gen_data
+
+
+def _default_character_lora():
+    lora_names = shared.models.get_names("loras")
+    configured = settings.get("character_lora_model", "None")
+    if configured in lora_names:
+        return configured
+    preferred_tokens = ("char_af1", "v2", "openai")
+    for name in lora_names:
+        folded = name.casefold()
+        if all(token in folded for token in preferred_tokens):
+            return name
+    for name in lora_names:
+        if "char_af1" in name.casefold():
+            return name
+    return "None"
 
 
 def append_work(gen_data):
@@ -282,6 +405,8 @@ def generate_clicked(*args):
             traceback.print_exc()
             pass
 
+    gen_data = _apply_character_mode(gen_data)
+
     task_id = append_work(gen_data)
 
     shared.state["interrupted"] = False
@@ -307,10 +432,20 @@ metadata_json = gr.Json()
 
 shared.wildcards = get_wildcard_files()
 
-shared.gradio_root = gr.Blocks()
+shared.gradio_root = gr.Blocks(
+    title=f"RuinedFooocus {version.version}",
+    fill_height=True,
+    fill_width=True,
+    elem_id="rf-app-shell",
+)
 
 with shared.gradio_root as block:
     block.load()
+    gr.HTML(value=_studio_topbar_html(), elem_id="rf-topbar")
+    engine_status = gr.HTML(
+        value=_studio_engine_html(settings.get("base_model")),
+        elem_id="rf-statusbar",
+    )
     run_event = gr.Number(visible='hidden', value=0)
     add_ctrl("run_event", run_event)
 
@@ -320,19 +455,24 @@ with shared.gradio_root as block:
     cfg_timer = gr.Timer(value=5)
     cfg_timer.tick(fn=get_cfg_timestamp, api_visibility='undocumented', outputs=[cfg_timestamp])
 
-    with gr.Row():
-        with gr.Column(scale=5):
+    with gr.Row(elem_id="rf-workspace"):
+        with gr.Column(scale=5, elem_id="rf-canvas-column"):
             main_view = gr.Image(
                 elem_id="main_view",
-                value="html/init_image.png",
-                height=680,
+                elem_classes=["rf-panel", "rf-preview-card"],
+                value="html/studio_welcome.png",
+                height=600,
                 type="filepath",
                 visible=True,
                 buttons=['download', 'share', 'fullscreen'],
+                show_label=False,
+                container=False,
             )
             add_ctrl("main_view", main_view)
             inpaint_view = gr.ImageEditor(
-                height=680,
+                elem_id="rf-inpaint-editor",
+                elem_classes=["rf-panel", "rf-preview-card"],
+                height=600,
                 type="numpy",
                 visible='hidden',
                 show_label=False,
@@ -353,16 +493,18 @@ with shared.gradio_root as block:
             )
 
             gallery = gr.Gallery(
+                elem_id="rf-result-strip",
+                elem_classes=["rf-panel"],
                 label=None,
                 show_label=False,
                 object_fit="scale-down",
-                height=60,
+                height=94,
                 allow_preview=False,
                 preview=False,
                 interactive=False,
-                visible='hidden',
+                visible=True,
                 buttons=['download', 'share', 'fullscreen'],
-                value=["html/init_image.png"],
+                value=["html/studio_welcome.png"],
             )
 
             @gallery.select(
@@ -383,27 +525,114 @@ with shared.gradio_root as block:
                     metadata_json: gr.update(value=metadata),
                 }
 
-            with gr.Row(elem_classes="type_row"):
-                with gr.Column(scale=5):
-                    with gr.Group():
-                        with gr.Group(), gr.Row():
+            with gr.Group(
+                elem_id="rf-composer",
+                elem_classes=["rf-panel", "rf-composer"],
+            ):
+                with gr.Row(elem_classes=["rf-composer-heading"]):
+                    gr.Markdown("**Prompt** &nbsp; <span class='rf-status-chip'>Editable</span>")
+                    enhance_button = gr.Button(
+                        value=t("Enhance Prompt"),
+                        variant="secondary",
+                        size="sm",
+                        elem_id="rf-enhance-prompt",
+                    )
+                enhance_status = gr.Markdown(
+                    value=t("Optional local enhancement is off until requested."),
+                    elem_classes=["rf-muted", "rf-enhance-status"],
+                )
+                with gr.Row(elem_classes=["rf-prompt-row"]):
+                    with gr.Column(scale=5):
+                        with gr.Group(elem_classes=["rf-field"]), gr.Row():
                             prompt = gr.Textbox(
                                 show_label=False,
                                 placeholder=t("Type prompt here."),
                                 container=False,
                                 autofocus=True,
-                                elem_classes="type_row",
-                                lines=5,
+                                elem_id="rf-prompt-input",
+                                elem_classes=["rf-prompt-input"],
+                                lines=3,
                                 value=settings["prompt"],
                                 scale=5,
                             )
                             add_ctrl("prompt", prompt)
 
-                with gr.Column(scale=1, min_width=0):
-                    run_button = gr.Button(value=t("Generate"), elem_id="generate")
-                    stop_button = gr.Button(
-                        value=t("Stop"), interactive=False, visible='hidden'
+                    with gr.Column(scale=1, min_width=180, elem_id="rf-action-group"):
+                        run_button = gr.Button(
+                            value=t("Generate"),
+                            elem_id="generate",
+                            variant="primary",
+                        )
+                        stop_button = gr.Button(
+                            value=t("Stop"),
+                            elem_id="rf-stop",
+                            variant="stop",
+                            interactive=False,
+                            visible='hidden',
+                        )
+
+                initial_flux2 = _is_flux2_model_name(settings.get("base_model"))
+                initial_identity_ready, _ = identity_model_status(
+                    path_manager.model_paths,
+                    verify_hashes=True,
+                )
+                with gr.Row(elem_id="rf-negative-row"):
+                    negative_prompt = gr.Textbox(
+                        label=t("Negative Prompt"),
+                        show_label=True,
+                        placeholder=(
+                            t("Ignored for FLUX.2 models")
+                            if initial_flux2
+                            else t("Describe what to avoid.")
+                        ),
+                        value="" if initial_flux2 else settings["negative_prompt"],
+                        interactive=not initial_flux2,
+                        elem_classes=["rf-field", "rf-negative-prompt"],
                     )
+                    add_ctrl("negative", negative_prompt)
+
+                def enhance_prompt_clicked(prompt_text):
+                    source = str(prompt_text or "").strip()
+                    if not source:
+                        return gr.update(), t("Enter a prompt before enhancing it.")
+                    try:
+                        from modules.llama_pipeline import run_llama
+                        from modules.prompt_enhancement import constrain_prompt_enhancement
+
+                        request = (
+                            "system: Rewrite the user's image prompt for FLUX.2 Dev. "
+                            "Begin with the original prompt reproduced verbatim. After it, append at "
+                            "most one short comma-separated clause containing only useful camera, "
+                            "lighting, texture, color, or composition terms. Never delete, reorder, "
+                            "paraphrase, or contradict the original. Never introduce quotations, "
+                            "names, captions, written text, objects, subjects, actions, or "
+                            "relationships. Return only the prompt, with no commentary.\n\n"
+                            + source
+                        )
+                        with model_operation_lock:
+                            candidate = str(run_llama(None, request) or "").strip()
+                        if not candidate or candidate.startswith("Error:"):
+                            return gr.update(), t("Local enhancement was unavailable; the prompt was unchanged.")
+                        enhanced, constrained = constrain_prompt_enhancement(source, candidate)
+                        status = (
+                            "The local rewrite was constrained to protect your subjects and counts. "
+                            "The safe result is editable, and the LLM was unloaded afterward."
+                            if constrained
+                            else "Enhanced locally and left editable. The LLM was unloaded afterward."
+                        )
+                        return gr.update(value=enhanced), t(status)
+                    except Exception as exc:
+                        print(f"Prompt enhancement failed: {exc}")
+                        return gr.update(), t("Local enhancement failed; the prompt was unchanged.")
+
+                enhance_button.click(
+                    fn=enhance_prompt_clicked,
+                    api_visibility='undocumented',
+                    inputs=[prompt],
+                    outputs=[prompt, enhance_status],
+                )
+
+                with gr.Row(elem_classes=["rf-composer-tools"]):
                     spellcheck = gr.Dropdown(
                         label="Wildcards",
                         visible='hidden',
@@ -448,8 +677,8 @@ with shared.gradio_root as block:
                         params = look(image, prompt, gr)
                         return params, [file]
 
-        with gr.Column(scale=2) as right_col:
-            with gr.Tab(label=t("Setting")):
+        with gr.Column(scale=2, elem_id="rf-inspector") as right_col:
+            with gr.Tab(label=t("Compose"), elem_id="rf-compose-tab"):
                 preset_accordion = gr.Accordion(
                     label="Preset:",
                     open=False,
@@ -503,13 +732,14 @@ with shared.gradio_root as block:
                 custom_default_values = performance_settings.get_perf_options(
                     settings["performance"]
                 )
+                show_flux2_tuning = settings["performance"] == "Flux 2 Dev"
                 custom_steps = gr.Slider(
                     label=t("Custom Steps"),
                     minimum=1,
                     maximum=200,
                     step=1,
                     value=custom_default_values["custom_steps"],
-                    visible='hidden',
+                    visible=True if show_flux2_tuning else 'hidden',
                 )
                 add_ctrl("custom_steps", custom_steps)
 
@@ -519,21 +749,26 @@ with shared.gradio_root as block:
                     maximum=20.0,
                     step=0.1,
                     value=custom_default_values["cfg"],
-                    visible='hidden',
+                    visible=True if show_flux2_tuning else 'hidden',
                 )
                 add_ctrl("cfg", cfg)
                 sampler_name = gr.Dropdown(
                     label=t("Sampler"),
                     choices=sorted(KSampler.SAMPLERS),
                     value=custom_default_values["sampler_name"],
-                    visible='hidden',
+                    visible=True if show_flux2_tuning else 'hidden',
                 )
                 add_ctrl("sampler_name", sampler_name)
                 scheduler = gr.Dropdown(
-                    label=t("Scheduler"),
+                    label=(
+                        t("Scheduler (Flux2 adaptive; normal fallback)")
+                        if show_flux2_tuning
+                        else t("Scheduler")
+                    ),
                     choices=sorted(KSampler.SCHEDULERS),
                     value=custom_default_values["scheduler"],
-                    visible='hidden',
+                    visible=True if show_flux2_tuning else 'hidden',
+                    interactive=not show_flux2_tuning,
                 )
                 add_ctrl("scheduler", scheduler)
 
@@ -543,7 +778,7 @@ with shared.gradio_root as block:
                     maximum=5,
                     step=1,
                     value=1,
-                    visible='hidden',
+                    visible=True if show_flux2_tuning else 'hidden',
                 )
 
                 add_ctrl("clip_skip", clip_skip)
@@ -650,7 +885,7 @@ with shared.gradio_root as block:
                         else:
                             return gr.update()
 
-                    style_button = gr.Button(value="⬅️ " + t("Send Style to prompt"), size="sm")
+                    style_button = gr.Button(value=t("Apply style to prompt"), size="sm")
                     style_selection = gr.Dropdown(
                         label=t("Style Selection"),
                         multiselect=True,
@@ -674,16 +909,10 @@ with shared.gradio_root as block:
                 auto_negative_prompt = gr.Checkbox(
                     label=t("Auto Negative Prompt"),
                     show_label=True,
-                    value=settings["auto_negative_prompt"],
+                    value=False if initial_flux2 else settings["auto_negative_prompt"],
+                    interactive=not initial_flux2,
                 )
                 add_ctrl("auto_negative", auto_negative_prompt)
-                negative_prompt = gr.Textbox(
-                    label="Negative Prompt",
-                    show_label=True,
-                    placeholder="Type prompt here.",
-                    value=settings["negative_prompt"],
-                )
-                add_ctrl("negative", negative_prompt)
                 seed_random = gr.Checkbox(
                     label=t("Random Seed"), value=settings["seed_random"]
                 )
@@ -721,8 +950,9 @@ with shared.gradio_root as block:
                         return s
 
             model_tab = gr.Tab(
-                label=t("Models"),
+                label=t("Model"),
                 visible=True,
+                elem_id="rf-model-tab",
             )
             with model_tab:
                 with gr.Tab(label=t("Model")):
@@ -798,12 +1028,38 @@ with shared.gradio_root as block:
                         return {
                             model_current: gr.update(value=txt),
                             base_model: gr.update(value=model_name),
+                            negative_prompt: gr.update(
+                                interactive=not _is_flux2_model_name(model_name),
+                                value="" if _is_flux2_model_name(model_name) else settings["negative_prompt"],
+                                placeholder=(
+                                    t("Ignored for FLUX.2 models")
+                                    if _is_flux2_model_name(model_name)
+                                    else t("Describe what to avoid.")
+                                ),
+                            ),
+                            auto_negative_prompt: gr.update(
+                                interactive=not _is_flux2_model_name(model_name),
+                                value=(
+                                    False
+                                    if _is_flux2_model_name(model_name)
+                                    else settings["auto_negative_prompt"]
+                                ),
+                            ),
+                            engine_status: gr.update(
+                                value=_studio_engine_html(model_name)
+                            ),
                         }
 
                     model_gallery.select(
                         fn=update_model_select,
                         api_visibility='undocumented',
-                        outputs=[model_current, base_model]
+                        outputs=[
+                            model_current,
+                            base_model,
+                            negative_prompt,
+                            auto_negative_prompt,
+                            engine_status,
+                        ]
                     )
 
                 with gr.Tab(label="LoRAs"):
@@ -1087,35 +1343,218 @@ with shared.gradio_root as block:
                     outputs=[lora_active, lora_active_gallery, lora_weight_slider],
                 )
 
+                with gr.Tab(label=t("Character"), elem_id="rf-character-tab"):
+                    character_compatibility = gr.Markdown(
+                        value=_character_compatibility_text(settings.get("base_model")),
+                        elem_classes=["rf-muted", "rf-compatibility-note"],
+                    )
+                    character_mode = gr.Checkbox(
+                        label=t("Character Mode"),
+                        value=False,
+                        interactive=(initial_identity_ready or not initial_flux2),
+                    )
+                    add_ctrl("character_mode", character_mode)
+                    character_trigger = gr.Textbox(
+                        label=t("Trigger Token"),
+                        value="" if initial_flux2 else settings.get("character_trigger", "char_af1"),
+                        placeholder=(
+                            t("Not used by FLUX.2")
+                            if initial_flux2
+                            else "char_af1"
+                        ),
+                        interactive=not initial_flux2,
+                    )
+                    add_ctrl("character_trigger", character_trigger)
+                    character_lora_model = gr.Dropdown(
+                        label=t("Character LoRA"),
+                        choices=["None"] + shared.models.get_names("loras"),
+                        value="None" if initial_flux2 else _default_character_lora(),
+                        interactive=not initial_flux2,
+                    )
+                    add_ctrl("character_lora_model", character_lora_model)
+                    character_lora_weight = gr.Slider(
+                        label=t("LoRA Strength"),
+                        minimum=0.0,
+                        maximum=2.0,
+                        step=0.05,
+                        value=settings.get("character_lora_weight", 0.65),
+                        interactive=not initial_flux2,
+                    )
+                    add_ctrl("character_lora_weight", character_lora_weight)
+                    character_candidate_count = gr.Slider(
+                        label=t("Candidates"),
+                        minimum=1,
+                        maximum=12,
+                        step=1,
+                        value=settings.get("character_candidate_count", 4),
+                        interactive=(initial_identity_ready or not initial_flux2),
+                    )
+                    add_ctrl("character_candidate_count", character_candidate_count)
+                    character_keep_best = gr.Checkbox(
+                        label=t("Keep Best Identity Match"),
+                        value=(
+                            settings.get("character_keep_best", True)
+                            if initial_identity_ready
+                            else False
+                        ),
+                        interactive=initial_identity_ready,
+                    )
+                    add_ctrl("character_keep_best", character_keep_best)
+                    character_reference_image = gr.Image(
+                        label=t("Reference Image"),
+                        type="pil",
+                        interactive=initial_identity_ready,
+                    )
+                    add_ctrl("character_reference_image", character_reference_image)
+
+                    def update_character_model_select(evt: gr.SelectData):
+                        model_name = f"{evt.value['caption']}"
+                        flux2_selected = _is_flux2_model_name(model_name)
+                        identity_ready, _ = identity_model_status(
+                            path_manager.model_paths,
+                            verify_hashes=True,
+                        )
+                        return {
+                            character_mode: gr.update(
+                                interactive=(identity_ready or not flux2_selected),
+                            ),
+                            character_trigger: gr.update(
+                                interactive=not flux2_selected,
+                                value=(
+                                    ""
+                                    if flux2_selected
+                                    else settings.get("character_trigger", "char_af1")
+                                ),
+                                placeholder=(
+                                    t("Not used by FLUX.2")
+                                    if flux2_selected
+                                    else "char_af1"
+                                ),
+                            ),
+                            character_lora_model: gr.update(
+                                interactive=not flux2_selected,
+                                value="None" if flux2_selected else _default_character_lora(),
+                            ),
+                            character_lora_weight: gr.update(
+                                interactive=not flux2_selected,
+                            ),
+                            character_candidate_count: gr.update(
+                                interactive=(identity_ready or not flux2_selected),
+                            ),
+                            character_keep_best: gr.update(
+                                interactive=identity_ready,
+                                value=(
+                                    settings.get("character_keep_best", True)
+                                    if identity_ready
+                                    else False
+                                ),
+                            ),
+                            character_reference_image: gr.update(
+                                interactive=identity_ready,
+                            ),
+                            character_compatibility: gr.update(
+                                value=_character_compatibility_text(model_name)
+                            ),
+                        }
+
+                    model_gallery.select(
+                        fn=update_character_model_select,
+                        api_visibility='undocumented',
+                        outputs=[
+                            character_mode,
+                            character_trigger,
+                            character_lora_model,
+                            character_lora_weight,
+                            character_candidate_count,
+                            character_keep_best,
+                            character_reference_image,
+                            character_compatibility,
+                        ],
+                    )
+
                 with gr.Row():
                     model_refresh = gr.Button(
-                        value=f"\U0001f504 {t('Refresh All Files')}",
+                        value=t("Refresh model files"),
                         variant="secondary",
                         elem_classes="refresh_button",
                     )
 
             @model_refresh.click(
                 api_visibility='undocumented',
-                inputs=[lora_active_gallery],
+                inputs=[lora_active_gallery, base_model],
                 outputs=[
                     modelfilter,
                     model_gallery,
                     lorafilter,
                     lora_gallery,
+                    character_trigger,
+                    character_lora_model,
+                    character_lora_weight,
+                    character_mode,
+                    character_candidate_count,
+                    character_keep_best,
+                    character_reference_image,
+                    character_compatibility,
                     style_selection,
                     preset_gallery,
                 ],
             )
-            def model_refresh_clicked(lora_active_gallery):
+            def model_refresh_clicked(lora_active_gallery, selected_model):
                 global civit_checkpoints, civit_loras, lora_active_selected
                 lora_active_selected=None
                 shared.models.update_all_models()
+                flux2_selected = _is_flux2_model_name(selected_model)
+                identity_ready, _ = identity_model_status(
+                    path_manager.model_paths,
+                    verify_hashes=True,
+                )
 
                 results = {
                     modelfilter: gr.update(value=""),
                     model_gallery: update_model_filter(""),
                     lorafilter: gr.update(value=""),
                     lora_gallery: update_lora_filter("", lora_active_gallery),
+                    character_trigger: gr.update(
+                        interactive=not flux2_selected,
+                        value=(
+                            ""
+                            if flux2_selected
+                            else settings.get("character_trigger", "char_af1")
+                        ),
+                        placeholder=(
+                            t("Not used by FLUX.2")
+                            if flux2_selected
+                            else "char_af1"
+                        ),
+                    ),
+                    character_lora_model: gr.update(
+                        choices=["None"] + shared.models.get_names("loras"),
+                        value="None" if flux2_selected else _default_character_lora(),
+                        interactive=not flux2_selected,
+                    ),
+                    character_lora_weight: gr.update(
+                        interactive=not flux2_selected,
+                    ),
+                    character_mode: gr.update(
+                        interactive=(identity_ready or not flux2_selected),
+                    ),
+                    character_candidate_count: gr.update(
+                        interactive=(identity_ready or not flux2_selected),
+                    ),
+                    character_keep_best: gr.update(
+                        interactive=identity_ready,
+                        value=(
+                            settings.get("character_keep_best", True)
+                            if identity_ready
+                            else False
+                        ),
+                    ),
+                    character_reference_image: gr.update(
+                        interactive=identity_ready,
+                    ),
+                    character_compatibility: gr.update(
+                        value=_character_compatibility_text(selected_model)
+                    ),
                     style_selection: gr.update(choices=list(load_styles().keys())),
                     preset_gallery: gr.update(value=path_manager.get_presets()),
                 }
@@ -1128,7 +1567,7 @@ with shared.gradio_root as block:
                 main_view, inpaint_view, prompt, image_number, run_event
             )
 
-            with gr.Tab(label=t("Info")):
+            with gr.Tab(label=t("System"), elem_id="rf-system-tab"):
                 with gr.Row():
                     metadata_json.render()
                 with gr.Row():
@@ -1149,6 +1588,7 @@ with shared.gradio_root as block:
                 value=hints,
                 elem_id="hint-container",
                 elem_classes="hint-container",
+                visible=False,
             )
 
             @performance_selection.change(
@@ -1161,6 +1601,11 @@ with shared.gradio_root as block:
                     return [gr.update(value="")] + [gr.update(visible=True)] * len(
                         performance_outputs
                     )
+                elif selection == "Flux 2 Dev":
+                    return [gr.update(visible='hidden')] + [
+                        gr.update(visible='hidden'),
+                        gr.update(visible='hidden'),
+                    ] + [gr.update(visible=True)] * 5
                 else:
                     return [gr.update(visible='hidden')] + [
                         gr.update(visible='hidden')
@@ -1178,7 +1623,16 @@ with shared.gradio_root as block:
             def performance_changed_update_custom(selection):
                 # Skip if Custom was selected
                 if selection == performance_settings.CUSTOM_PERFORMANCE:
-                    return [gr.update()] * 5
+                    return {
+                        custom_steps: gr.update(),
+                        cfg: gr.update(),
+                        sampler_name: gr.update(),
+                        scheduler: gr.update(
+                            interactive=True,
+                            label=t("Scheduler"),
+                        ),
+                        clip_skip: gr.update(),
+                    }
 
                 # Update Custom values based on selected Performance mode
                 selected_perf_options = performance_settings.get_perf_options(selection)
@@ -1190,7 +1644,15 @@ with shared.gradio_root as block:
                     sampler_name: gr.update(
                         value=selected_perf_options["sampler_name"]
                     ),
-                    scheduler: gr.update(value=selected_perf_options["scheduler"]),
+                    scheduler: gr.update(
+                        value=selected_perf_options["scheduler"],
+                        interactive=selection != "Flux 2 Dev",
+                        label=(
+                            t("Scheduler (Flux2 adaptive; normal fallback)")
+                            if selection == "Flux 2 Dev"
+                            else t("Scheduler")
+                        ),
+                    ),
                     clip_skip: gr.update(value=selected_perf_options["clip_skip"]),
                 }
 
@@ -1226,6 +1688,7 @@ with shared.gradio_root as block:
             inputs=state["ctrls_obj"],
             outputs=[
                 run_button,
+                enhance_button,
                 stop_button,
                 progress_html,
                 main_view,

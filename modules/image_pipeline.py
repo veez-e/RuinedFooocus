@@ -58,7 +58,11 @@ from comfy.sampler_helpers import (
 )
 
 from comfy_extras.nodes_sd3 import EmptySD3LatentImage
-from comfy_extras.nodes_flux import FluxKontextImageScale, EmptyFlux2LatentImage
+from comfy_extras.nodes_flux import (
+    EmptyFlux2LatentImage,
+    FluxKontextImageScale,
+    get_schedule as get_flux2_schedule,
+)
 from comfy_extras.nodes_hunyuan import EmptyHunyuanImageLatent, EmptyHunyuanLatentVideo
 from comfy_extras.nodes_edit_model import ReferenceLatent
 from comfy_extras.nodes_qwen import TextEncodeQwenImageEdit
@@ -80,6 +84,10 @@ from modules.pipeline_utils import (
     set_timestep_range,
 )
 from modules.canny_utils import sanitize_canny_thresholds
+from modules.flux2_utils import (
+    build_flux2_sigmas,
+    safetensors_is_mixed_quant_diffusion_model,
+)
 
 from comfyui_gguf.nodes import gguf_sd_loader as load_gguf_sd, DualCLIPLoaderGGUF, GGUFModelPatcher
 from comfyui_gguf.ops import GGMLOps
@@ -118,7 +126,7 @@ class pipeline:
             "clip_l": "clip_l.safetensors",
             "clip_llama": "llama_q2.gguf",
             "clip_ministral3": "ministral-3-3b.safetensors",
-            "clip_mistral3": "mistral_3_small_flux2_fp8.safetensors",
+            "clip_mistral3": "mistral_3_small_flux2_fp4_mixed.safetensors",
             "clip_qwen25": "qwen_2.5_vl_7b_edit-q2_k.gguf",
             "clip_qwen3_4b": "Qwen3-4B-Q4_K_M.gguf",
             "clip_qwen3_8b": "Qwen3-8B-Q8_0.gguf",
@@ -360,7 +368,8 @@ class pipeline:
         unet = None
 
         filename = str(filename) # FIXME use Path and suffix instead?
-        if filename.endswith(".gguf") or unet_only:
+        mixed_quantized_unet = safetensors_is_mixed_quant_diffusion_model(filename)
+        if filename.endswith(".gguf") or unet_only or mixed_quantized_unet:
             with torch.torch.inference_mode():
                 try:
                     if filename.endswith(".gguf"):
@@ -381,7 +390,10 @@ class pipeline:
                             unet.patch_on_device = True
                     else:
                         model_options = {}
-                        model_options["dtype"] = torch.float8_e4m3fn # FIXME should be a setting
+                        if mixed_quantized_unet:
+                            print("Loading mixed-quantized UNet with its declared precision")
+                        else:
+                            model_options["dtype"] = torch.float8_e4m3fn # FIXME should be a setting
                         unet = comfy.sd.load_diffusion_model(filename, model_options=model_options)
 
                     # Get text-encoders (clip) and vae to match the unet
@@ -629,6 +641,7 @@ class pipeline:
         positive_prompt = gen_data["positive_prompt"]
         negative_prompt = gen_data["negative_prompt"]
         controlnet = modules.controlnet.get_settings(gen_data)
+        is_flux2 = isinstance(self.xl_base.unet.model, Flux2)
 
         device = comfy.model_management.get_torch_device()
         switched_prompt = []
@@ -682,7 +695,12 @@ class pipeline:
                 self.conditions = clean_prompt_cond_caches()
             if self.textencode("+", positive_prompt, clip_skip):
                 updated_conditions = True
-            if self.textencode("-", negative_prompt, clip_skip):
+            if is_flux2:
+                # FLUX.2 uses distilled guidance and samples at CFG 1.0, so a
+                # separately encoded negative prompt is never evaluated.
+                self.conditions["-"]["cache"] = self.conditions["+"]["cache"]
+                self.conditions["-"]["text"] = self.conditions["+"]["text"]
+            elif self.textencode("-", negative_prompt, clip_skip):
                 updated_conditions = True
 
             if "[" in positive_prompt and "]" in positive_prompt:
@@ -881,6 +899,16 @@ class pipeline:
         noise = noise.to(device)
         latent_image = latent_image.to(device)
 
+        sigmas = None
+        if is_flux2:
+            sigmas = build_flux2_sigmas(
+                get_flux2_schedule,
+                gen_data["steps"],
+                gen_data["width"],
+                gen_data["height"],
+                denoise,
+            )
+
         kwargs = {
             "cfg": cfg,
             "latent_image": latent_image,
@@ -888,7 +916,7 @@ class pipeline:
             "last_step": gen_data["steps"],
             "force_full_denoise": force_full_denoise,
             "denoise_mask": noise_mask,
-            "sigmas": None,
+            "sigmas": sigmas,
             "disable_pbar": False,
             "seed": seed,
             "callback": callback_function,
@@ -910,10 +938,11 @@ class pipeline:
                 (-1, f"Start sampling ...", None)
             )
 
+        negative_cond = positive_cond if is_flux2 else self.conditions["-"]["cache"]
         samples = sampler.sample(
             noise,
             positive_cond,
-            self.conditions["-"]["cache"],
+            negative_cond,
             **kwargs,
         )
 

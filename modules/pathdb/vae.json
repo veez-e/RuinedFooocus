@@ -20,9 +20,16 @@
         "filename": "pig_flux2_vae_fp32-f16.gguf"
     },
     "vae/flux2-vae.safetensors": {
-        "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors",
+        "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/03d6521e6f6a47396b3f951cbea50f7e6c2f482e/split_files/vae/flux2-vae.safetensors",
         "path": "path_vae",
-        "filename": "flux2-vae.safetensors"
+        "download_subdir": "vae",
+        "filename": "flux2-vae.safetensors",
+        "revision": "03d6521e6f6a47396b3f951cbea50f7e6c2f482e",
+        "bytes": 336213556,
+        "sha256": "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5",
+        "requires_promotion": true,
+        "license": "flux-dev-non-commercial-license",
+        "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-dev-NVFP4"
     },
     "vae/sdxl_vae.safetensors": {
         "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/resolve/main/vae/diffusion_pytorch_model.safetensors",

@@ -1,0 +1,26 @@
+{
+  "path_checkpoints": [
+    "G:/ai/models/approved/comfyui/checkpoints",
+    "G:/ai/models/approved/comfyui/diffusion_models"
+  ],
+  "path_diffusers": "../models/diffusers/",
+  "path_diffusers_cache": "F:/tools/ai-image/ruinedfooocus/diffusers-cache",
+  "path_downloads": "G:/ai/staging/runtime-downloads/ruinedfooocus",
+  "path_loras": [
+    "G:/ai/models/approved/comfyui/loras"
+  ],
+  "path_controlnet": "../models/controlnet/",
+  "path_vae_approx": "../models/vae_approx/",
+  "path_vae": "G:/ai/models/approved/comfyui/vae",
+  "path_preview": "F:/tools/ai-image/ruinedfooocus/cache/preview.jpg",
+  "path_faceswap": "../models/faceswap/",
+  "path_insightface": "G:/ai/models/approved/insightface",
+  "path_upscalers": "G:/ai/models/approved/comfyui/upscale_models",
+  "path_outputs": "G:/outputs/personal/ruinedfooocus",
+  "path_clip": "G:/ai/models/approved/comfyui/text_encoders",
+  "path_clip_vision": "../models/clip_vision/",
+  "path_cache": "F:/tools/ai-image/ruinedfooocus/cache",
+  "path_llm": "G:/ai/models/personal/ruinedfooocus/llm",
+  "path_inbox": "G:/ai/staging/ruinedfooocus/inbox",
+  "path_presets": "presets"
+}

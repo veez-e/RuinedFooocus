@@ -31,7 +31,7 @@ def create_image_gallery():
             with gr.Column(scale=1):
                 with gr.Row():
                     update_btn = gr.Button(t("Update DB"), scale=5)
-                    gr.HTML(value="""<a href="gradio_api/file/html/slideshow.html" style="color: gray; text-decoration: none" target="_blank">🛝</a>""")
+                    gr.HTML(value="""<a href="gradio_api/file/html/slideshow.html" style="color: gray; text-decoration: none" target="_blank">Slideshow</a>""")
                 metadata_output = gr.Textbox(
                     label=t("Image Metadata"), interactive=False, lines=15
                 )

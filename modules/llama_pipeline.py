@@ -1,3 +1,4 @@
+import gc
 import re
 try:
     import xllamacpp as xlc
@@ -13,6 +14,17 @@ from shared import path_manager, settings, local_url
 import json
 import xmltodict
 import modules.async_worker as worker
+
+
+def _release_comfy_vram():
+    """Make room for the local prompt LLM and return memory after it exits."""
+    try:
+        import comfy.model_management as model_management
+
+        model_management.unload_all_models()
+        model_management.soft_empty_cache(force=True)
+    except Exception as exc:
+        print(f"LLAMA WARNING: Could not release image-model VRAM: {exc}")
 
 def llama_names():
         names = []
@@ -45,31 +57,55 @@ def run_llama(system_file, prompt):
                 return prompt
 
         llama = pipeline()
-        llama.load_base_model()
+        _release_comfy_vram()
+        try:
+            llama.load_base_model()
+            if llama.llm is None:
+                return "Error: The local prompt model could not be loaded"
 
-        with TimeIt(""):
-            print(f"# System:\n{system_prompt.strip()}\n")
-            print(f"# User:\n{prompt.strip()}\n")
-            print(f"# {name}: (Thinking...)")
-            try:
+            with TimeIt(""):
+                print(f"# System:\n{system_prompt.strip()}\n")
+                print(f"# User:\n{prompt.strip()}\n")
+                print(f"# {name}: (Thinking...)")
+                try:
+                    ret = llama.llm.handle_chat_completions(
+                        {
+                            "max_tokens": settings.default_settings.get("llm_hp_maxtokens", 256),
+                            "messages": [
+                                {"role": "system", "content": system_prompt},
+                                {"role": "user", "content": prompt},
+                            ],
+                            "stream": False,
+                            "temperature": 0.0,
+                            "top_k": 1,
+                            "seed": 0,
+                        }
+                    )
+                    choice = ret['choices'][0]
+                    if choice.get('finish_reason') != 'stop':
+                        return "Error: Local prompt enhancement did not finish cleanly"
+                    res = choice['message']['content']
+                except Exception as e:
+                    print(f"LLAMA ERROR: {e}")
+                    return f"Error: Local prompt enhancement failed: {e}"
 
-                ret = llama.llm.handle_completions(
-                    {
-                        "max_tokens": settings.default_settings.get("llm_hp_maxtokens", 256),
-                        "prompt": system_prompt + "\n\n" + prompt,
-                    }
-                )
-                res = ret['choices'][0]['text']
-            except Exception as e:
-                print(f"LLAMA ERROR: {e}")
-                res = prompt
-
-            print(f"{res.strip()}\n")
-
-        del llama.llm
-        llama.llm = None
-
-        return res
+                print(f"{res.strip()}\n")
+                return res
+        finally:
+            server = llama.llm
+            llama.llm = None
+            if server is not None:
+                for method_name in ("stop", "close", "shutdown"):
+                    method = getattr(server, method_name, None)
+                    if callable(method):
+                        try:
+                            method()
+                        except Exception:
+                            pass
+                        break
+                del server
+            gc.collect()
+            _release_comfy_vram()
 
 class pipeline:
     pipeline_type = ["llama"]

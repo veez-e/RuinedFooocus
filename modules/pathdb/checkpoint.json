@@ -8,5 +8,17 @@
         "url": "https://civitai.com/api/download/models/624591",
 	"path": "path_checkpoints",
         "filename": "SDXL 1.0/top5_v10.safetensors"
+    },
+    "checkpoints/flux2-dev-nvfp4-mixed.safetensors": {
+        "url": "https://huggingface.co/black-forest-labs/FLUX.2-dev-NVFP4/resolve/e0fdee6183d66b6f9cf582849c6e7350aea43045/flux2-dev-nvfp4-mixed.safetensors",
+        "path": "path_checkpoints",
+        "download_subdir": "diffusion_models",
+        "filename": "flux2-dev-nvfp4-mixed.safetensors",
+        "revision": "e0fdee6183d66b6f9cf582849c6e7350aea43045",
+        "bytes": 22772036568,
+        "sha256": "283bf658945ea067f179088771900ee315491a29fb8e1f2826f8e4ab5dc497bf",
+        "requires_promotion": true,
+        "license": "flux-dev-non-commercial-license",
+        "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-dev-NVFP4"
     }
 }

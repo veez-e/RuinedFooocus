@@ -109,6 +109,18 @@
         "path": "path_clip",
         "filename": "mistral_3_small_flux2_fp8.safetensors"
     },
+    "clip/mistral_3_small_flux2_fp4_mixed.safetensors": {
+        "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/03d6521e6f6a47396b3f951cbea50f7e6c2f482e/split_files/text_encoders/mistral_3_small_flux2_fp4_mixed.safetensors",
+        "path": "path_clip",
+        "download_subdir": "text_encoders",
+        "filename": "mistral_3_small_flux2_fp4_mixed.safetensors",
+        "revision": "03d6521e6f6a47396b3f951cbea50f7e6c2f482e",
+        "bytes": 12275678071,
+        "sha256": "1ee1ff334d78228d73049ef0ee4fcd21c1700536b5a45c06547af057f92463a7",
+        "requires_promotion": true,
+        "license": "flux-dev-non-commercial-license",
+        "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-dev-NVFP4"
+    },
     "clip/ministral-3-3b.safetensors": {
         "url": "https://huggingface.co/Comfy-Org/ERNIE-Image/resolve/main/text_encoders/ministral-3-3b.safetensors",
         "path": "path_clip",
