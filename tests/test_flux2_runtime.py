@@ -12,12 +12,16 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from modules.flux2_utils import (
+    FLUX2_CAMPAIGN_PRESET,
+    FLUX2_QUALITY_PRESET,
     build_flux2_sigmas,
     effective_scheduler_name,
     flux2_image_sequence_length,
     is_flux2_model_name,
+    preview_step_indices,
     safetensors_has_mixed_quantization,
     safetensors_is_mixed_quant_diffusion_model,
+    sampling_step_reduction,
 )
 from modules.shared_functions import prefer_blackwell_torch_platform
 
@@ -133,9 +137,22 @@ class TestFlux2Schedule(unittest.TestCase):
 
 
 class TestFlux2PerformancePreset(unittest.TestCase):
-    def test_quality_preset_matches_flux2_dev_defaults(self):
+    def _performance_presets(self):
         preset_path = PROJECT_ROOT / "settings" / "performance.default"
-        preset = json.loads(preset_path.read_text(encoding="utf-8"))["Flux 2 Dev"]
+        return json.loads(preset_path.read_text(encoding="utf-8"))
+
+    def test_campaign_preset_reduces_work_without_changing_quality_controls(self):
+        presets = self._performance_presets()
+        campaign = presets[FLUX2_CAMPAIGN_PRESET]
+        quality = presets[FLUX2_QUALITY_PRESET]
+
+        self.assertEqual(campaign["custom_steps"], 32)
+        self.assertEqual(sampling_step_reduction(32, 50), 0.36)
+        for key in ("cfg", "sampler_name", "scheduler", "clip_skip"):
+            self.assertEqual(campaign[key], quality[key])
+
+    def test_quality_preset_matches_flux2_dev_defaults(self):
+        preset = self._performance_presets()[FLUX2_QUALITY_PRESET]
         self.assertEqual(preset["custom_steps"], 50)
         self.assertEqual(preset["cfg"], 4)
         self.assertEqual(preset["sampler_name"], "euler")
@@ -148,6 +165,27 @@ class TestFlux2PerformancePreset(unittest.TestCase):
             "flux2_resolution_adaptive",
         )
         self.assertEqual(effective_scheduler_name("sdxl.safetensors", "karras"), "karras")
+
+
+class TestProgressivePreviewThrottle(unittest.TestCase):
+    def test_campaign_sampling_renders_only_eight_evenly_spaced_previews(self):
+        steps = preview_step_indices(32, 8)
+        self.assertEqual(len(steps), 8)
+        self.assertEqual(min(steps), 0)
+        self.assertEqual(max(steps), 31)
+
+    def test_short_runs_keep_every_preview(self):
+        self.assertEqual(preview_step_indices(4, 8), frozenset(range(4)))
+
+    def test_preview_can_be_disabled_without_affecting_sampling(self):
+        self.assertEqual(preview_step_indices(32, 0), frozenset())
+
+
+class TestSocialCampaignResolutions(unittest.TestCase):
+    def test_instagram_portrait_ratio_is_available_at_about_one_megapixel(self):
+        preset_path = PROJECT_ROOT / "settings" / "resolutions.default"
+        portrait = json.loads(preset_path.read_text(encoding="utf-8"))["4:5"]
+        self.assertEqual(portrait, {"width": 896, "height": 1120})
 
 
 if __name__ == "__main__":

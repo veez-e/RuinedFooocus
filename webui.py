@@ -71,7 +71,12 @@ import version
 import modules.async_worker as worker
 import modules.html
 import modules.hints
-from modules.flux2_utils import is_flux2_model_name
+from modules.flux2_utils import (
+    FLUX2_CAMPAIGN_PRESET,
+    FLUX2_QUALITY_PRESET,
+    is_flux2_model_name,
+    sampling_step_reduction,
+)
 from modules.character_identity import identity_model_status
 from modules.model_operation import model_operation_lock
 import modules.ui.ui_onebutton as ui_onebutton
@@ -281,10 +286,24 @@ def _studio_topbar_html():
     """
 
 
-def _studio_engine_html(model_name):
+def _studio_engine_html(model_name, performance_name=None):
     model_label = str(model_name or "No model selected")
     if _is_flux2_model_name(model_label):
-        details = "NVFP4 Mixed · 50 steps · Guidance 4.0 · Euler · Flux2 schedule"
+        performance_name = performance_name or settings.get("performance")
+        try:
+            perf = performance_settings.get_perf_options(performance_name)
+        except (KeyError, TypeError):
+            perf = performance_settings.get_perf_options(FLUX2_QUALITY_PRESET)
+        steps = int(perf["custom_steps"])
+        mode = (
+            "Campaign fast"
+            if performance_name == FLUX2_CAMPAIGN_PRESET
+            else "Quality final"
+        )
+        details = (
+            f"{mode} · NVFP4 Mixed · {steps} steps · Guidance {float(perf['cfg']):.1f} "
+            f"· {str(perf['sampler_name']).title()} · Flux2 schedule"
+        )
     else:
         details = "Local generation · model-aware sampling"
     return f"""
@@ -443,7 +462,10 @@ with shared.gradio_root as block:
     block.load()
     gr.HTML(value=_studio_topbar_html(), elem_id="rf-topbar")
     engine_status = gr.HTML(
-        value=_studio_engine_html(settings.get("base_model")),
+        value=_studio_engine_html(
+            settings.get("base_model"),
+            settings.get("performance"),
+        ),
         elem_id="rf-statusbar",
     )
     run_event = gr.Number(visible='hidden', value=0)
@@ -719,6 +741,24 @@ with shared.gradio_root as block:
                     value=settings["performance"],
                 )
                 add_ctrl("performance_selection", performance_selection, True)
+                campaign_reduction = round(
+                    100 * sampling_step_reduction(
+                        performance_settings.get_perf_options(
+                            FLUX2_CAMPAIGN_PRESET
+                        )["custom_steps"],
+                        performance_settings.get_perf_options(
+                            FLUX2_QUALITY_PRESET
+                        )["custom_steps"],
+                    )
+                )
+                gr.Markdown(
+                    value=t(
+                        f"**Campaign fast** keeps the full FLUX.2 model and social-ready resolution "
+                        f"while using {campaign_reduction}% fewer sampling steps. Switch to "
+                        f"**{FLUX2_QUALITY_PRESET}** for selected final artwork."
+                    ),
+                    elem_classes=["rf-muted"],
+                )
                 perf_name = gr.Textbox(
                     show_label=False,
                     placeholder=t("Name"),
@@ -732,7 +772,10 @@ with shared.gradio_root as block:
                 custom_default_values = performance_settings.get_perf_options(
                     settings["performance"]
                 )
-                show_flux2_tuning = settings["performance"] == "Flux 2 Dev"
+                show_flux2_tuning = settings["performance"] in {
+                    FLUX2_CAMPAIGN_PRESET,
+                    FLUX2_QUALITY_PRESET,
+                }
                 custom_steps = gr.Slider(
                     label=t("Custom Steps"),
                     minimum=1,
@@ -1046,7 +1089,10 @@ with shared.gradio_root as block:
                                 ),
                             ),
                             engine_status: gr.update(
-                                value=_studio_engine_html(model_name)
+                                value=_studio_engine_html(
+                                    model_name,
+                                    settings.get("performance"),
+                                )
                             ),
                         }
 
@@ -1601,7 +1647,7 @@ with shared.gradio_root as block:
                     return [gr.update(value="")] + [gr.update(visible=True)] * len(
                         performance_outputs
                     )
-                elif selection == "Flux 2 Dev":
+                elif selection in {FLUX2_CAMPAIGN_PRESET, FLUX2_QUALITY_PRESET}:
                     return [gr.update(visible='hidden')] + [
                         gr.update(visible='hidden'),
                         gr.update(visible='hidden'),
@@ -1646,15 +1692,29 @@ with shared.gradio_root as block:
                     ),
                     scheduler: gr.update(
                         value=selected_perf_options["scheduler"],
-                        interactive=selection != "Flux 2 Dev",
+                        interactive=selection not in {
+                            FLUX2_CAMPAIGN_PRESET,
+                            FLUX2_QUALITY_PRESET,
+                        },
                         label=(
                             t("Scheduler (Flux2 adaptive; normal fallback)")
-                            if selection == "Flux 2 Dev"
+                            if selection in {
+                                FLUX2_CAMPAIGN_PRESET,
+                                FLUX2_QUALITY_PRESET,
+                            }
                             else t("Scheduler")
                         ),
                     ),
                     clip_skip: gr.update(value=selected_perf_options["clip_skip"]),
                 }
+
+            @performance_selection.change(
+                api_visibility='undocumented',
+                inputs=[base_model, performance_selection],
+                outputs=[engine_status],
+            )
+            def performance_changed_update_engine(model_name, selection):
+                return gr.update(value=_studio_engine_html(model_name, selection))
 
             @aspect_ratios_selection.change(
                 api_visibility='undocumented',

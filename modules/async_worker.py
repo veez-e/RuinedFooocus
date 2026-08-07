@@ -257,9 +257,9 @@ def _process(gen_data):
         grid_max = max(grid_xsize, grid_ysize)
         pwidth = int(width * grid_xsize / grid_max)
         pheight = int(height * grid_ysize / grid_max)
-        if shared.state["preview_grid"] is None:
-            shared.state["preview_grid"] = Image.new("RGB", (pwidth, pheight))
         if y is not None:
+            if shared.state["preview_grid"] is None:
+                shared.state["preview_grid"] = Image.new("RGB", (pwidth, pheight))
             if isinstance(y, Image.Image):
                 image = y
             elif isinstance(y, str):
@@ -275,15 +275,14 @@ def _process(gen_data):
             )
             image = image.resize((int(width / grid_max), int(height / grid_max)))
             shared.state["preview_grid"].paste(image, (grid_xpos, grid_ypos))
+            shared.state["preview_grid"].save(
+                shared.path_manager.model_paths["temp_preview_path"],
+                optimize=True,
+                quality=35 if step < total_steps else 70,
+            )
             preview = shared.path_manager.model_paths["temp_preview_path"]
         else:
             preview = None
-
-        shared.state["preview_grid"].save(
-            shared.path_manager.model_paths["temp_preview_path"],
-            optimize=True,
-            quality=35 if step < total_steps else 70,
-        )
 
         if gen_data.get("task_type", None) != "tool_call":
             outputs.append(
@@ -524,7 +523,10 @@ def worker():
             with model_operation_lock:
                 handler(task)
             gc.collect()
-            if torch.cuda.is_available():
+            if (
+                torch.cuda.is_available()
+                and not settings.default_settings.get("warm_cuda_cache", True)
+            ):
                 torch.cuda.empty_cache()
                 torch.cuda.ipc_collect()
 

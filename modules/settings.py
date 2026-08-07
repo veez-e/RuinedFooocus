@@ -30,6 +30,8 @@ class SettingsManager:
         "auto_negative_prompt": False,
         "OBP_preset": "Standard",
         "hint_chance": 25,
+        "preview_updates": 8,
+        "warm_cuda_cache": True,
     }
 
     default_settings = None

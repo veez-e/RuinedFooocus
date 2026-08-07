@@ -86,6 +86,7 @@ from modules.pipeline_utils import (
 from modules.canny_utils import sanitize_canny_thresholds
 from modules.flux2_utils import (
     build_flux2_sigmas,
+    preview_step_indices,
     safetensors_is_mixed_quant_diffusion_model,
 )
 
@@ -870,12 +871,20 @@ class pipeline:
             noise_mask = latent["noise_mask"]
 
         previewer = get_previewer(device, self.xl_base_patched.unet.model.latent_format)
+        preview_steps = (
+            preview_step_indices(
+                gen_data["steps"],
+                settings.default_settings.get("preview_updates", 8),
+            )
+            if callback is not None
+            else frozenset()
+        )
 
         pbar = comfy.utils.ProgressBar(gen_data["steps"])
 
         def callback_function(step, x0, x, total_steps):
             y = None
-            if previewer:
+            if previewer and step in preview_steps:
                 try:
                     y = previewer.preview(x0, step, total_steps)
                 except:

@@ -1,5 +1,12 @@
 # RuinedFooocus
 
+## Fast social campaign workflow
+
+For FLUX.2, choose **Flux 2 Campaign** to generate social-ready 1:1, 4:5,
+16:9, or 9:16 concepts with 36% fewer denoising steps while keeping the same
+model, guidance, sampler, and adaptive schedule. Use **Flux 2 Dev** for selected
+finals. See [Fast social campaign generation](docs/campaign-generation.md).
+
 <img src="https://raw.githubusercontent.com/runew0lf/pmmconfigs/main/RuinedFooocus_ss.png" width=100%>
 
 # The Future of AI Art is Here - Introducing RuinedFooocus

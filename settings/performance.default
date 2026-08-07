@@ -6,6 +6,7 @@
     "Pony XL": {"custom_steps": 30, "cfg": 8.5, "sampler_name": "euler_ancestral", "scheduler": "simple", "clip_skip": 2},
     "SD3": {"custom_steps": 30, "cfg": 5, "sampler_name": "dpmpp_2m", "scheduler": "sgm_uniform", "clip_skip": 1},
     "Flux": {"custom_steps": 20, "cfg": 3, "sampler_name": "euler", "scheduler": "beta", "clip_skip": 1},
+    "Flux 2 Campaign": {"custom_steps": 32, "cfg": 4, "sampler_name": "euler", "scheduler": "normal", "clip_skip": 1},
     "Flux 2 Dev": {"custom_steps": 50, "cfg": 4, "sampler_name": "euler", "scheduler": "normal", "clip_skip": 1}
 }
 
